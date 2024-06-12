@@ -34,9 +34,8 @@ const Boards: React.FC<defaultProps> = ({ handleSendGet, data }) => {
     setBoards(sortedData);
   }, [data]);
 
-  const handleClick = (e: any) => {
-    const boardId = e.target.id;
-    handleSendGet('get', 'lists_from_board', { id: boardId });
+  const handleClick = (id: string) => {
+    handleSendGet('get', 'lists_from_board', { id: id });
   };
 
   return (
@@ -45,7 +44,7 @@ const Boards: React.FC<defaultProps> = ({ handleSendGet, data }) => {
         <button
           key={board.id}
           className="board_item"
-          onClick={() => handleSendGet('get', 'lists_from_board', { id: board.id })}
+          onClick={() => handleClick(board.id)}
         >
           <div className="trlo_img">
             <p className={board.closed ? 'img_alt closed' : 'img_alt'}>{board.name.slice(0, 1)}</p>
