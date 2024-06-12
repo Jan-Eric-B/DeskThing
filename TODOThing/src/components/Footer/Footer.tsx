@@ -117,7 +117,6 @@ const Footer: React.FC = () => {
             onClick={() => handleSendCommand('previous_track')}
           >
             <IconRepeat iconSize={48} />
-            
           </button>
           <button
             className="mediaButton previous"
@@ -132,7 +131,7 @@ const Footer: React.FC = () => {
             <IconSkipForward />
           </button>
           <button className="mediaButton next" onClick={() => handleSendCommand('next_track')}>
-          <IconShuffle iconSize={48} className={'active'} />
+            <IconShuffle iconSize={48} className={'active'} />
           </button>
         </div>
       </div>

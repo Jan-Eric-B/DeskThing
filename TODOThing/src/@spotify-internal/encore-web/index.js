@@ -1,15 +1,4 @@
 // export everything
-
-export * from './es/typeHelpers';
-export * from './es/styles/variables';
-export * from './es/styles/semantic-theme';
-export * from './es/contexts/BrowserDefaultFocusStyleContext';
-export * from './es/contexts/EncoreContext';
-export * from './es/contexts/KeyboardDetectionContext';
-export * from './es/components/GlobalStyles';
-export * from './es/components/Icon';
-export * from './es/components/VisuallyHidden';
-
 export * from './es/components/Icon/icons/IconAddToQueue';
 export * from './es/components/Icon/icons/IconAlbum';
 export * from './es/components/Icon/icons/IconArrowRight';
@@ -51,10 +40,3 @@ export * from './es/components/Icon/icons/IconUserCircle';
 export * from './es/components/Icon/icons/IconVolume';
 export * from './es/components/Icon/icons/IconVolumeOff';
 export * from './es/components/Icon/icons/IconX';
-
-export * from './es/components/Icon/deprecated-encore-web/IconCheckAltActive';
-export * from './es/components/Icon/deprecated-encore-web/IconDownloadAltActive';
-export * from './es/components/Icon/deprecated-encore-web/IconExclamationAlt';
-export * from './es/components/Icon/deprecated-encore-web/IconHeartAltActive';
-export * from './es/components/Icon/deprecated-encore-web/IconMicrophone';
-export * from './es/components/Icon/deprecated-encore-web/IconUserAltCircle';
