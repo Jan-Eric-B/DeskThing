@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import './Spotify.css';
+import './spotify.css';
 import React, { useEffect, useState } from 'react';
 import socket, { device_data, song_data } from '../../helpers/WebSocketService';
 import { IconAlbum } from '../../components/todothingUIcomponents';
