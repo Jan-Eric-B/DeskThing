@@ -9,7 +9,7 @@ import { readData, addData } from './dataHandler'
 const server = new WebSocketServer({ port: 8891 })
 // Check if the requested app is enabled in app_config.json
 
-const sendMessageToClients = (message) => {
+const sendMessageToClients = async (message): Promise<void> => {
   server.clients.forEach((client) => {
     if (client.readyState === 1) {
       client.send(JSON.stringify(message))
@@ -17,14 +17,14 @@ const sendMessageToClients = (message) => {
   })
 }
 
-const sendResponse = async (socket, message) => {
+const sendResponse = async (socket, message): Promise<void> => {
   try {
     socket.send(JSON.stringify({ type: 'response', data: message }))
   } catch (error) {
     console.error('WSOCKET: Error sending message:', error)
   }
 }
-const sendData = async (socket, type, data) => {
+const sendData = async (socket, type, data): Promise<void> => {
   try {
     socket.send(JSON.stringify({ type: type, data: data }))
   } catch (error) {
@@ -32,15 +32,15 @@ const sendData = async (socket, type, data) => {
   }
 }
 
-const sendError = async (socket, error) => {
+const sendError = async (socket, error): Promise<void> => {
   try {
-    socket.send(JSON.stringify({ type: 'error', error: error }))
+    socket.send(JSON.stringify({ type: 'error', data: error }))
   } catch (error) {
     console.error('WSOCKET: Error sending message:', error)
   }
 }
 
-const sendPrefData = async (socket) => {
+const sendPrefData = async (socket): Promise<void> => {
   try {
     const config = await getAppData()
     if (!config || !config.apps) {
@@ -77,7 +77,7 @@ const sendPrefData = async (socket) => {
     sendError(socket, 'Error getting config data')
   }
 }
-const sendTime = (socket) => {
+const sendTime = async (socket): Promise<void> => {
   const now = new Date()
   const hours = now.getHours()
   const minutes = now.getMinutes()
@@ -88,7 +88,7 @@ const sendTime = (socket) => {
   sendData(socket, 'time', time)
   console.log(time)
 }
-const getDelayToNextMinute = () => {
+const getDelayToNextMinute = async (): Promise<number> => {
   const now = new Date()
   const seconds = now.getSeconds()
   const milliseconds = now.getMilliseconds()
@@ -125,12 +125,14 @@ server.on('connection', async (socket) => {
                       await setAppData(oldApp)
                     }
                     const appData = await getAppByName(parsedMessage.data.app)
-                    console.log(
-                      `WSOCKET: Setting ${parsedMessage.data.app} index ${appData.prefIndex} to ${parsedMessage.data.index}`
-                    )
-                    appData.prefIndex = parsedMessage.data.index + 1
-                    await setAppData(appData)
-                    await sendPrefData(socket)
+                    if (appData) {
+                      console.log(
+                        `WSOCKET: Setting ${parsedMessage.data.app} index ${appData.prefIndex} to ${parsedMessage.data.index}`
+                      )
+                      appData.prefIndex = parsedMessage.data.index + 1
+                      await setAppData(appData)
+                      await sendPrefData(socket)
+                    }
                   }
                   break
                 default:
@@ -157,20 +159,22 @@ server.on('connection', async (socket) => {
   sendTime(socket)
 
   // Set an initial timeout to the next full minute
-  setTimeout(() => {
-    // Send time immediately at the full minute
-    sendTime(socket)
+  setTimeout(
+    () => {
+      // Send time immediately at the full minute
+      sendTime(socket)
 
-    // Set an interval to send time every minute
-    const intervalId = setInterval(() => sendTime(socket), 60000)
+      // Set an interval to send time every minute
+      const intervalId = setInterval(() => sendTime(socket), 60000)
 
-    // Clear the interval when the socket is closed
-    socket.on('close', () => {
-      clearInterval(intervalId)
-      console.log('WSOCKET: Client disconnected')
-    })
-  }, getDelayToNextMinute());
-
+      // Clear the interval when the socket is closed
+      socket.on('close', () => {
+        clearInterval(intervalId)
+        console.log('WSOCKET: Client disconnected')
+      })
+    },
+    await getDelayToNextMinute()
+  )
 })
 
 export { sendMessageToClients, sendResponse, sendError, sendData }

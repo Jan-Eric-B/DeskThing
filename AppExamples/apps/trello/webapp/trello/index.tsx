@@ -1,6 +1,7 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import './Trello.css';
 import React, { useEffect, useState } from 'react';
-import socket from '../../helpers/WebSocketService';
+import socket, { socketData } from '../../helpers/WebSocketService';
 import Organizations from './Organizations';
 import Boards from './Boards';
 import Cards from './Cards';
@@ -63,9 +64,9 @@ function Default({ handleSendGet, data }: defaultProps) {
 const Trello: React.FC = () => {
   const [data, setData] = useState<any>();
   const [pref, setPref] = useState<any>();
-  const handleTrelloData = (data: any) => {
+  const handleTrelloData = (data: socketData) => {
     try {
-      const formattedData = JSON.parse(data.data);
+      const formattedData = JSON.parse(typeof data.data === 'string' && data.data);
       const finalData = {
         data: formattedData,
         type: data.type,
@@ -77,7 +78,7 @@ const Trello: React.FC = () => {
       console.error('Error parsing trello data:', error);
     }
   };
-  const handleTrelloPref = (data: any) => {
+  const handleTrelloPref = (data: socketData) => {
     try {
       const formattedData = data.data.lists;
 
@@ -86,9 +87,9 @@ const Trello: React.FC = () => {
       console.error('Error parsing trello data:', error);
     }
   };
-  const handleTrelloLabel = (newData: any) => {
+  const handleTrelloLabel = (newData: socketData) => {
     try {
-      const formattedData = JSON.parse(newData.data);
+      const formattedData = JSON.parse(typeof newData.data === 'string' && newData.data);
       setData((prevData: any) => ({
         ...prevData,
         labels: formattedData,
@@ -100,24 +101,22 @@ const Trello: React.FC = () => {
 
   useEffect(() => {
     handleSendGet('get', 'trello_pref_info', '');
-    const listener = (msg: any) => {
-      if (msg.type === 'trello_board_data') {
-        handleTrelloData(msg);
-      }
-      if (msg.type === 'trello_card_data') {
-        handleTrelloData(msg);
-      }
-      if (msg.type === 'trello_label_data') {
-        handleTrelloLabel(msg);
-      }
-      if (msg.type === 'trello_list_data') {
-        handleTrelloData(msg);
-      }
-      if (msg.type === 'trello_org_data') {
-        handleTrelloData(msg);
-      }
-      if (msg.type === 'trello_pref_data') {
-        handleTrelloPref(msg);
+    const listener = (msg: socketData) => {
+      if (msg.type.startsWith('trello_')) {
+        switch (msg.type) {
+          case 'trello_board_data':
+          case 'trello_card_data':
+          case 'trello_list_data':
+          case 'trello_org_data':
+            handleTrelloData(msg);
+            break;
+          case 'trello_label_data':
+            handleTrelloLabel(msg);
+            break;
+          case 'trello_pref_data':
+            handleTrelloPref(msg);
+            break;
+        }
       }
     };
 
