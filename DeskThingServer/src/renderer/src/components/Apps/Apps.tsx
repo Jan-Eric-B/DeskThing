@@ -1,18 +1,12 @@
 import { useEffect, useState } from 'react'
-import { useAppStore, App } from '../store/appStore'
-import {
-  IconRefresh,
-  IconX,
-  IconPause,
-  IconPlay,
-  IconDetails,
-  IconPulsing
-} from '../components/icons'
-import DisplayAppData from './Overlays/DisplayAppData'
-import FileHandler from './FileHandler'
-import { RequestStoreInstance, Request } from '../store'
+import { useAppStore, App } from '../../store/appStore'
+import { IconRefresh, IconX, IconPause, IconPlay, IconDetails, IconPulsing } from '../icons'
+import DisplayAppData from '../Overlays/DisplayAppData'
+import { RequestStoreInstance, Request } from '../../store'
 
-const AppsList = (): JSX.Element => {
+export type View = 'apps' | 'local' | 'web'
+
+const Apps = (): JSX.Element => {
   const { appsList } = useAppStore()
   const [enabled, setEnabled] = useState(false)
   const [appIndex, setAppIndex] = useState(-1)
@@ -154,9 +148,8 @@ const AppsList = (): JSX.Element => {
           </div>
         )}
       </div>
-      <FileHandler />
     </div>
   )
 }
 
-export default AppsList
+export default Apps
