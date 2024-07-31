@@ -2,7 +2,7 @@ import React from 'react';
 import { VolDown } from '../../utils/audioControlActions';
 import { IconVolumeDown } from '../icons';
 
-const VolumeDownComponent: React.FC = () => {  
+const VolDownComponent: React.FC = () => {  
   return (
         <button onClick={VolDown}>
             <IconVolumeDown iconSize={75}  />
@@ -10,4 +10,4 @@ const VolumeDownComponent: React.FC = () => {
     )
 };
 
-export default VolumeDownComponent;
+export default VolDownComponent;
