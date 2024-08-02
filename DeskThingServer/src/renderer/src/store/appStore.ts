@@ -34,6 +34,7 @@ interface appStoreEvents {
 }
 
 class AppStore extends EventEmitter<appStoreEvents> {
+  private static instance: AppStore
   private appsList: AppData
 
   constructor() {
@@ -41,6 +42,13 @@ class AppStore extends EventEmitter<appStoreEvents> {
     this.appsList = {
       apps: []
     }
+  }
+
+  static getInstance(): AppStore {
+    if (!AppStore.instance) {
+      AppStore.instance = new AppStore()
+    }
+    return AppStore.instance
   }
 
   public getAppsList(): AppData {
@@ -100,7 +108,7 @@ class AppStore extends EventEmitter<appStoreEvents> {
   }
 }
 
-export const appStoreInstance = new AppStore()
+export const appStoreInstance = AppStore.getInstance()
 
 interface AppStoreHook {
   appsList: AppData
