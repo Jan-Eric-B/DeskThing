@@ -1,11 +1,17 @@
-import React, { useState } from 'react'
+import React from 'react'
 import Overlay from '../Overlay'
 import { IconCarThingSmall, IconComputer, IconServer } from '@renderer/assets/icons'
 import Button from '@renderer/components/Button'
+import ClientSettings from './ClientSettings'
+import DeviceSettings from './DeviceSettings'
+import ServerSettings from './ServerSettings'
+import { useSearchParams } from 'react-router-dom'
 
-interface SettingsOverlayProps {
-  onClose: () => void
-}
+const settingsPages = [
+  { key: 'server', label: 'Server', Icon: IconServer },
+  { key: 'client', label: 'Client', Icon: IconComputer },
+  { key: 'device', label: 'Device', Icon: IconCarThingSmall }
+]
 
 /**
  * ClientSettingsOverlay component
@@ -13,12 +19,21 @@ interface SettingsOverlayProps {
  * This component renders an overlay for managing client settings.
  * It allows users to view and modify various client configuration options.
  *
- * @component
- * @param {Object} props - The component props
- * @param {() => void} props.onClose - Function to call when closing the overlay
  */
-const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ onClose }) => {
-  const [page, setPage] = useState('server')
+const SettingsOverlay: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const currentPage = searchParams.get('page') || 'server'
+
+  const onClose = (): void => {
+    searchParams.delete('settings')
+    searchParams.delete('page')
+    setSearchParams(searchParams)
+  }
+
+  const setCurrentPage = (page: string): void => {
+    searchParams.set('page', page)
+    setSearchParams(searchParams)
+  }
 
   return (
     <Overlay
@@ -30,20 +45,21 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ onClose }) => {
       </div>
       <div className="flex h-full">
         <div className="border-r border-gray-500 p-2 bg-zinc-900 flex flex-col gap-2">
-          <SettingsComponent setPage={setPage} page="Server" curPage={page}>
-            <IconServer strokeWidth={2} />
-          </SettingsComponent>
-          <SettingsComponent setPage={setPage} page="Client" curPage={page}>
-            <IconComputer strokeWidth={2} />
-          </SettingsComponent>
-          <SettingsComponent setPage={setPage} page="Device" curPage={page}>
-            <IconCarThingSmall strokeWidth={3} />
-          </SettingsComponent>
+          {settingsPages.map(({ key, label, Icon }) => (
+            <SettingsComponent
+              key={key}
+              setPage={setCurrentPage}
+              page={key}
+              label={label}
+              curPage={currentPage}
+              Icon={Icon}
+            />
+          ))}
         </div>
         <div className="w-full">
-          {page == 'issues' && <IssuesPage />}
-          {page == 'logs' && <LogsPage />}
-          {page == 'requests' && <RequestsPage />}
+          {currentPage == 'client' && <ClientSettings />}
+          {currentPage == 'device' && <DeviceSettings />}
+          {currentPage == 'server' && <ServerSettings />}
         </div>
       </div>
     </Overlay>
@@ -52,22 +68,24 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ onClose }) => {
 interface SettingsComponentProps {
   setPage: (app: string) => void
   page: string
+  label: string
   curPage: string
-  children: React.ReactElement
+  Icon: React.ComponentType<{ strokeWidth: number }>
 }
 
 const SettingsComponent = ({
   setPage,
   page,
+  label,
   curPage,
-  children
+  Icon
 }: SettingsComponentProps): React.ReactElement => (
   <Button
-    onClick={() => setPage(page.toLowerCase())}
-    className={`gap-2 ${curPage == page.toLowerCase() ? 'bg-zinc-800 hover:bg-zinc-700' : 'bg-zinc-900 hover:bg-zinc-800'}`}
+    onClick={() => setPage(page)}
+    className={`gap-2 ${curPage == page ? 'bg-zinc-800 hover:bg-zinc-700' : 'bg-zinc-900 hover:bg-zinc-800'}`}
   >
-    {children}
-    <p className="hidden md:block">{page}</p>
+    <Icon strokeWidth={2} />
+    <p className="hidden md:block">{label}</p>
   </Button>
 )
 
