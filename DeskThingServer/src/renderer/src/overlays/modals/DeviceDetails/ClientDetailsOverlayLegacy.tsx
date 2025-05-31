@@ -2,9 +2,7 @@ import {
   IconDisconnect,
   IconHome,
   IconLoading,
-  IconPause,
   IconPing,
-  IconPlay,
   IconPower,
   IconRefresh,
   IconReload,
@@ -13,12 +11,11 @@ import {
 } from '@renderer/assets/icons'
 import Button from '@renderer/components/Button'
 import { useSettingsStore } from '@renderer/stores'
-import { ProgressChannel } from '@shared/types'
-import React, { useState, useRef, useMemo } from 'react'
-import Overlay from './Overlay'
+import React, { useState, useMemo } from 'react'
+import Overlay from '../../Overlay'
 import { Client, ClientConnectionMethod } from '@deskthing/types'
 import usePlatformStore from '@renderer/stores/platformStore'
-import ProgressOverlay from './ProgressOverlay'
+import ADBDeviceDetails from './ADBDetails'
 
 interface ClientDetailsOverlayProps {
   onClose: () => void
@@ -30,22 +27,15 @@ const ClientDetailsOverlay: React.FC<ClientDetailsOverlayProps> = ({ onClose, cl
   const sendCommand = usePlatformStore((state) => state.runCommand)
   const disconnect = usePlatformStore((state) => state.disconnect)
   const pushStaged = usePlatformStore((state) => state.pushStaged)
-  const setServiceStatus = usePlatformStore((state) => state.setServiceStatus)
   const ping = usePlatformStore((state) => state.ping)
-
-  // ADB commands
-  const [command, setCommand] = useState('')
-  const [response, setResponse] = useState('')
 
   // State Management
   const [loading, setLoading] = useState(false)
   const [animatingIcons, setAnimatingIcons] = useState<Record<string, boolean>>({})
-  const [brightness, setBrightness] = useState(50)
-  const debounceTimeout = useRef<NodeJS.Timeout | null>(null)
 
   const adbId = useMemo(() => {
     if (client.manifest?.context.method === ClientConnectionMethod.ADB) {
-      return client.manifest.context.adbId
+      return client.meta.adb?.adbId
     } else {
       return undefined
     }
@@ -69,35 +59,6 @@ const ClientDetailsOverlay: React.FC<ClientDetailsOverlayProps> = ({ onClose, cl
     }
   }
 
-  const handleBrightnessChange = (value: number): void => {
-    setBrightness(value)
-
-    // Clear the previous timeout if the brightness changes again
-    if (debounceTimeout.current) {
-      clearTimeout(debounceTimeout.current)
-    }
-
-    const transformedValue = Math.round(245 - (value * (245 - 1)) / 100)
-
-    // Set a new debounce timeout to delay the command execution
-    debounceTimeout.current = setTimeout(async () => {
-      try {
-        if (
-          client.manifest?.context.method == ClientConnectionMethod.ADB &&
-          client.manifest.context.services?.backlight
-        ) {
-          handleToggleSupervisor('backlight', false)
-        }
-        await sendCommand(
-          adbId!,
-          `shell echo ${transformedValue} > /sys/devices/platform/backlight/backlight/aml-bl/brightness`
-        )
-      } catch (error) {
-        console.error('Error setting brightness:', error)
-      }
-    }, 300) // 300ms debounce delay
-  }
-
   const handlePushStaged = (): void => {
     if (!adbId) {
       console.error('ADB ID is required')
@@ -111,10 +72,6 @@ const ClientDetailsOverlay: React.FC<ClientDetailsOverlayProps> = ({ onClose, cl
       setLoading(false)
       console.log(error)
     }
-  }
-
-  const onPushFinish = (): void => {
-    setLoading(false)
   }
 
   const restartChromium = (): void => {
@@ -163,31 +120,11 @@ const ClientDetailsOverlay: React.FC<ClientDetailsOverlayProps> = ({ onClose, cl
     // })
   }
 
-  const handleToggleSupervisor = async (key: string, value: boolean): Promise<void> => {
-    setAnimatingIcons((prev) => ({ ...prev, [key]: true }))
-
-    try {
-      await setServiceStatus(adbId!, key, value)
-    } catch (error) {
-      console.error(`Error toggling ${key}:`, error)
-    } finally {
-      setAnimatingIcons((prev) => ({ ...prev, [key]: false }))
-    }
-  }
-
-  const handleExecuteCommand = async (): Promise<void> => {
-    setAnimatingIcons((prev) => ({ ...prev, command: true }))
-    const response = await sendCommand(adbId!, command)
-    setResponse(response || 'No response')
-    setAnimatingIcons((prev) => ({ ...prev, command: false }))
-  }
-
   return (
     <Overlay
       onClose={onClose}
       className="border border-gray-500 p-4 bg-zinc-900 w-5/6 h-5/6 flex flex-col overflow-hidden"
     >
-      <ProgressOverlay channel={ProgressChannel.PLATFORM_CHANNEL} onClose={onPushFinish} />
       <div className="w-full px-1 py-4 flex items-center gap-2">
         <h1 className="font-semibold text-2xl">
           {client.manifest?.context.name || client.clientId}
@@ -285,63 +222,6 @@ const ClientDetailsOverlay: React.FC<ClientDetailsOverlayProps> = ({ onClose, cl
         )}
       </div>
       <div className="h-full overflow-y-scroll">
-        {client.manifest?.context.method == ClientConnectionMethod.ADB && (
-          <>
-            <div className="my-4 w-full">
-              <p className="text-xs font-geistMono text-white">Brightness</p>
-              <input
-                id="brightness-slider"
-                type="range"
-                min="0"
-                max="100"
-                value={brightness}
-                onChange={(e) => handleBrightnessChange(Number(e.target.value))}
-                className="w-full h-2 bg-zinc-800 rounded-lg accent-white appearance-none cursor-pointer"
-              />
-              <p className="text-xs font-geistMono text-gray-500">{brightness}%</p>
-            </div>
-            <div className="my-4">
-              <p className="text-xs font-geistMono text-gray-500">App Version</p>
-              <h3 className="text-xl">{client.manifest.context.app_version || 'Unknown'}</h3>
-            </div>
-            <div className="my-4">
-              <p className="text-xs font-geistMono text-gray-500">USID</p>
-              <h3 className="text-xl">{client.manifest.context.usid || 'Unknown'}</h3>
-            </div>
-            <div className="my-4">
-              <p className="text-xs font-geistMono text-gray-500">MAC BT</p>
-              <h3 className="text-xl">{client.manifest.context.mac_bt || 'Unknown'}</h3>
-            </div>
-            <div className="my-4 flex flex-col gap-1">
-              <p className="text-xs font-geistMono text-gray-500">Supervisor Status</p>
-              {client.manifest.context.services &&
-                Object.entries(client.manifest.context.services).map(([key, value]) => (
-                  <div key={key} className="flex items-center justify-between">
-                    <h3 className="text-xl">
-                      {key}: {value}
-                    </h3>
-                    <Button
-                      title="Toggle Supervisor"
-                      className="bg-black group hover:bg-zinc-950 gap-2"
-                      onClick={() => handleToggleSupervisor(key, !value)}
-                      disabled={animatingIcons[key]}
-                    >
-                      <p className="bg-black group-hover:block hidden text-nowrap">
-                        {animatingIcons[key] ? 'Loading' : value ? 'Disable' : 'Enable'}
-                      </p>
-                      {animatingIcons[key] ? (
-                        <IconLoading />
-                      ) : value ? (
-                        <IconPause className="text-red-500" />
-                      ) : (
-                        <IconPlay className="text-green-500" />
-                      )}
-                    </Button>
-                  </div>
-                ))}
-            </div>
-          </>
-        )}
         <div className="my-4">
           <p className="text-xs font-geistMono text-gray-500">{client.manifest?.version}</p>
           <h3 className="text-xl">{client.manifest?.context.name}</h3>
@@ -357,39 +237,7 @@ const ClientDetailsOverlay: React.FC<ClientDetailsOverlayProps> = ({ onClose, cl
             {client.manifest?.context.ip}:{client.manifest?.context.port}
           </h3>
         </div>
-        {adbId && (
-          <div className="w-full flex flex-col gap-2">
-            <div className="flex items-center gap-2 w-full">
-              <input
-                onChange={(e) => setCommand(e.target.value)}
-                value={command}
-                type="text"
-                placeholder="Enter ADB command..."
-                className="flex-1 px-3 py-2 bg-zinc-900 rounded-md text-white border border-zinc-700 focus:outline-none focus:border-zinc-500"
-              />
-              <Button
-                title="Execute Command"
-                className="group bg-black group  hover:bg-zinc-950"
-                onClick={handleExecuteCommand}
-              >
-                {animatingIcons.command ? (
-                  <IconLoading />
-                ) : (
-                  <IconPlay className="text-green-500 group-hover:fill-green-500" />
-                )}
-              </Button>
-            </div>
-            {response && (
-              <div className="bg-slate-900 p-2">
-                {response.split('\n').map((line, index) => (
-                  <p key={index} className="text-xs font-geistMono text-gray-300">
-                    {line}
-                  </p>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        {client.identifiers.adb && <ADBDeviceDetails client={client} />}
       </div>
       <div className="my-4 italic">
         <p className="text-xs font-geistMono text-gray-500">{client.userAgent}</p>
