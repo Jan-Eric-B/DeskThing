@@ -13,7 +13,9 @@ type AppReleaseCardProps = {
 export const AppReleaseCard: FC<AppReleaseCardProps> = ({ appReleaseServer }) => {
   const [showPastReleases, setShowPastReleases] = useState<boolean>(false)
 
-  const downloadApp = useAppStore((store) => store.addApp)
+  const downloadApp = useReleaseStore((releaseStore) => releaseStore.downloadApp)
+  const addStagedManifest = useAppStore((appStore) => appStore.setStagedManifest)
+  const addApp = useAppStore((appStore) => appStore.addApp)
 
   const formatSize = (size: number): string => {
     if (size < 1024) {
@@ -26,10 +28,17 @@ export const AppReleaseCard: FC<AppReleaseCardProps> = ({ appReleaseServer }) =>
   }
 
   const handleDownload = async (asset: AppLatestJSONLatest | PastReleaseInfo): Promise<void> => {
+    console.log('Handling download of ', asset)
     if ('meta_type' in asset) {
-      await downloadApp({ appPath: asset.updateUrl, releaseMeta: asset })
+      const manifest = await downloadApp(asset.appManifest.id)
+      if (manifest) {
+        addStagedManifest(manifest)
+      }
     } else {
-      await downloadApp({ appPath: asset.download_url })
+      const manifest = await addApp({ appPath: asset.download_url })
+      if (manifest) {
+        addStagedManifest(manifest)
+      }
     }
   }
 
