@@ -1,27 +1,26 @@
 import React, { useState } from 'react'
 import { AppLatestServer, PastReleaseInfo } from '@shared/types'
 import Button from '@renderer/components/Button'
-import { IconDownload, IconTrash } from '@renderer/assets/icons'
+import { IconDownload, IconLogoGear, IconTrash } from '@renderer/assets/icons'
 import { AppLatestJSONLatest } from '@deskthing/types'
 import Overlay from '../Overlay'
-import { useReleaseStore } from '@renderer/stores'
 
 interface ReleaseHistoryModalProps {
   appReleaseServer: AppLatestServer
   onClose: () => void
+  onRemove: () => Promise<void>
   onDownload: (release: AppLatestJSONLatest | PastReleaseInfo) => Promise<void>
 }
 
-export const ReleaseHistoryModal: React.FC<ReleaseHistoryModalProps> = ({
+export const AppReleaseHistoryModal: React.FC<ReleaseHistoryModalProps> = ({
   appReleaseServer,
   onClose,
+  onRemove,
   onDownload
 }) => {
   const [confirmDownload, setConfirmDownload] = useState<
     AppLatestJSONLatest | PastReleaseInfo | null
   >(null)
-
-  const removeApp = useReleaseStore((store) => store.removeAppRepo)
 
   const formatSize = (size: number): string => {
     if (size < 1024) return `${size} B`
@@ -39,7 +38,8 @@ export const ReleaseHistoryModal: React.FC<ReleaseHistoryModalProps> = ({
   }
 
   const handleRemoveApp = async (): Promise<void> => {
-    await removeApp(appReleaseServer.id)
+    await onRemove()
+    onClose()
   }
 
   return (
@@ -74,25 +74,36 @@ export const ReleaseHistoryModal: React.FC<ReleaseHistoryModalProps> = ({
       )}
       <div className="flex p-4 justify-between shadow-xl items-center">
         <div className="flex items-center gap-4">
-          {appReleaseServer.mainRelease?.icon && (
+          {appReleaseServer.mainRelease?.icon ? (
             <img
               src={appReleaseServer.mainRelease.icon}
               alt="App icon"
               className="w-12 h-12 rounded-lg object-cover invert"
             />
+          ) : (
+            <div className="w-12 h-12 rounded-lg bg-zinc-900 flex items-center justify-center">
+              <IconLogoGear />
+            </div>
           )}
           <div>
-            <h2 className="text-2xl font-semibold">
+            <h2 className="text-3xl font-semibold">
               {appReleaseServer.mainRelease?.appManifest?.label ||
                 appReleaseServer.mainRelease?.appManifest?.id ||
+                appReleaseServer.id ||
                 'Unknown App'}
             </h2>
-            <p className="text-gray-400">Release History</p>
+            <p className="text-gray-400">
+              {appReleaseServer.mainRelease?.appManifest?.description}
+            </p>
+            <p className="text-gray-400 text-sm">
+              Created by {appReleaseServer.mainRelease?.appManifest?.author || 'unknown author'}
+            </p>
           </div>
         </div>
       </div>
 
       <div className="space-y-4 p-4 max-h-full overflow-y-auto">
+        <p className="text-gray-400">Release History</p>
         {/* Latest Release */}
         <div className="border border-emerald-500 rounded-lg p-4 bg-emerald-500/10">
           <div className="flex justify-between items-start mb-2">
