@@ -1,7 +1,7 @@
 import { useNotificationStore } from '@renderer/stores'
 import React, { useState } from 'react'
 import { NotificationMessage } from '@deskthing/types'
-import Button from '@renderer/components/Button'
+import Button from '@renderer/components/buttons/Button'
 import { IconX } from '@renderer/assets/icons'
 
 type NotificationProps = {
