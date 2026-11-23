@@ -19,6 +19,20 @@ import { SongCache, SongCacheEvents } from './songCache'
 import { ColorExtractor } from './ColorExtractor'
 
 /**
+ * Apps like `audio` save each cover to a file and send its path, and may overwrite that file
+ * with a different cover while the path stays the same (Tidal announces the next track before
+ * its cover). Clients would keep showing the cached image, so a local path gets the content
+ * hash as `?v=`, which changes whenever the cover does.
+ */
+const versionLocalThumbnail = (thumbnail: string, fingerprint: string | null): string => {
+  if (!fingerprint || !thumbnail.startsWith('/resource/')) return thumbnail
+  const [path, query] = thumbnail.split('?')
+  const params = new URLSearchParams(query)
+  params.set('v', fingerprint)
+  return `${path}?${params.toString()}`
+}
+
+/**
  * Core service that manages music playback functionality
  */
 export class MusicService implements MusicStoreClass {
@@ -250,9 +264,10 @@ export class MusicService implements MusicStoreClass {
 
       // Extract color from thumbnail if available
       if (songData.thumbnail) {
-        const color = await this.colorExtractor.extractFromImage(songData.thumbnail)
+        const { color, fingerprint } = await this.colorExtractor.analyzeImage(songData.thumbnail)
         songDataWithColor = {
           ...songData,
+          thumbnail: versionLocalThumbnail(songData.thumbnail, fingerprint),
           color: color
         }
       }

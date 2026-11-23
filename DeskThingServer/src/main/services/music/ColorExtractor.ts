@@ -3,6 +3,7 @@ import sharp from 'sharp'
 import Logger from '@server/utils/logger'
 import { join } from 'node:path'
 import { promises } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { app } from 'electron'
 import { handleError } from '@server/utils/errorHandler'
 
@@ -16,16 +17,38 @@ export class ColorExtractor {
    * @returns ThemeColor object with color information
    */
   public async extractFromImage(input: string): Promise<ThemeColor> {
+    return (await this.analyzeImage(input)).color
+  }
+
+  /**
+   * Extracts the color and a short hash of the image bytes. The hash changes whenever the
+   * image content changes, even if the image keeps the same path.
+   * @returns fingerprint is null when the image could not be read
+   */
+  public async analyzeImage(
+    input: string
+  ): Promise<{ color: ThemeColor; fingerprint: string | null }> {
+    let imageBuffer: Buffer
     try {
-      const imageBuffer = await this.getImageBuffer(input)
-      return await this.processImageBuffer(imageBuffer)
+      imageBuffer = await this.getImageBuffer(input)
+    } catch (error) {
+      Logger.error(`Failed to read image ${handleError(error)}`, {
+        error: error as Error,
+        source: 'ColorExtractor'
+      })
+      return { color: this.getDefaultColor(error), fingerprint: null }
+    }
+
+    const fingerprint = createHash('sha1').update(imageBuffer).digest('hex').slice(0, 12)
+
+    try {
+      return { color: await this.processImageBuffer(imageBuffer), fingerprint }
     } catch (error) {
       Logger.error(`Failed to extract color from image ${handleError(error)}`, {
         error: error as Error,
         source: 'ColorExtractor'
       })
-
-      return this.getDefaultColor(error)
+      return { color: this.getDefaultColor(error), fingerprint }
     }
   }
 
@@ -44,13 +67,13 @@ export class ColorExtractor {
       return await promises.readFile(filePath)
     } else if (input.startsWith('/resource/thumbnail/')) {
       // Handle internal resource paths by reading directly from thumbnails directory
-      const thumbnailId = input.replace('/resource/thumbnail/', '')
+      const thumbnailId = input.replace('/resource/thumbnail/', '').split('?')[0]
       const thumbnailPath = join(app.getPath('userData'), 'thumbnails', thumbnailId)
       const fullPath = thumbnailPath.endsWith('.jpg') ? thumbnailPath : `${thumbnailPath}.jpg`
       return await promises.readFile(fullPath)
     } else if (input.startsWith('/resource/image/')) {
       // Handle internal resource image paths from apps directory
-      const pathParts = input.replace('/resource/image/', '').split('/')
+      const pathParts = input.replace('/resource/image/', '').split('?')[0].split('/')
       const appName = pathParts[0]
       const imageName = pathParts.slice(1).join('/')
       const imagePath = join(app.getPath('userData'), 'apps', appName, 'images', imageName)

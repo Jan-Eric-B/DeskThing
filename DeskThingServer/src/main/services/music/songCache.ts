@@ -20,6 +20,8 @@ type SongCacheEventMap = {
  */
 export class SongCache extends EventEmitter<SongCacheEventMap> {
   private currentSong: SongData | null = null
+  /** The thumbnail as received, before encodeSongThumbnail rewrote it */
+  private currentThumbnailSource: string | null | undefined = undefined
   private songEndTimeout: NodeJS.Timeout | null = null
   private progressInterval: NodeJS.Timeout | null = null
 
@@ -44,8 +46,10 @@ export class SongCache extends EventEmitter<SongCacheEventMap> {
       return
     }
 
-    // Check if song has actually changed
+    // Check if song has actually changed. The cover counts too: a player can correct it
+    // after announcing the track (Tidal does).
     const hasSongChanged =
+      this.currentThumbnailSource !== newSong.thumbnail ||
       this.currentSong.track_name !== newSong.track_name ||
       this.currentSong.artist !== newSong.artist ||
       this.currentSong.album !== newSong.album ||
@@ -71,6 +75,7 @@ export class SongCache extends EventEmitter<SongCacheEventMap> {
    */
   public clear(): void {
     this.currentSong = null
+    this.currentThumbnailSource = undefined
     if (this.songEndTimeout) {
       clearTimeout(this.songEndTimeout)
       this.songEndTimeout = null
@@ -193,6 +198,7 @@ export class SongCache extends EventEmitter<SongCacheEventMap> {
    */
   private setNewSong(song: SongData): void {
     this.currentSong = this.ensureUpdatedSong(song)
+    this.currentThumbnailSource = song.thumbnail
 
     if (song.thumbnail) {
       this.currentSong.thumbnail = this.encodeSongThumbnail(song.thumbnail, song)
