@@ -33,10 +33,17 @@ type AdditionalOptions = {
 
 process.title = 'Websocket'
 
+/** How often the server pings every connected socket */
+const HEARTBEAT_INTERVAL = 30000
+/** How many pings may go unanswered before the socket is considered dead */
+const MAX_MISSED_PONGS = 2
+
 export class WSPlatform {
   private server: WebSocketServer | null = null
   private httpServer: HttpServer | null = null
   private clients: Map<string, { client: Client; socket: WebSocket }> = new Map()
+  private heartbeatInterval: NodeJS.Timeout | null = null
+  private missedPongs: WeakMap<WebSocket, number> = new WeakMap()
   private isActive: boolean = false
   private startTime: number = 0
   private userDataPath: string
@@ -100,13 +107,59 @@ export class WSPlatform {
       this.sendToParent({ event: PlatformEvent.SERVER_STARTED, data: { port, address } })
     })
 
+    this.startHeartbeat()
+
     this.isActive = true
     this.startTime = Date.now()
     this.sendToParent({ event: PlatformEvent.STATUS_CHANGED, data: this.getStatus() })
   }
 
+  /**
+   * Pings every connected socket on an interval and drops the ones that stop answering.
+   * Without this a client whose transport dies without a clean TCP close (a yanked USB
+   * cable, a wedged adb tunnel) lingers as a zombie until the OS eventually times it out,
+   * while the real client reconnects alongside it under a second id.
+   */
+  private startHeartbeat(): void {
+    if (this.heartbeatInterval) clearInterval(this.heartbeatInterval)
+
+    this.heartbeatInterval = setInterval(() => {
+      this.clients.forEach(({ socket }, clientId) => {
+        if (socket.readyState !== WebSocket.OPEN) {
+          console.warn(`Socket for ${clientId} is no longer open. Cleaning it up`)
+          this.handleClientDisconnected(clientId)
+          return
+        }
+
+        const missed = (this.missedPongs.get(socket) ?? 0) + 1
+
+        if (missed > MAX_MISSED_PONGS) {
+          console.warn(
+            `Client ${clientId} missed ${MAX_MISSED_PONGS} pongs. Terminating the dead socket`
+          )
+          this.handleClientDisconnected(clientId)
+          return
+        }
+
+        this.missedPongs.set(socket, missed)
+
+        try {
+          socket.ping()
+        } catch (error) {
+          console.error(`Failed to ping ${clientId}:`, error)
+          this.handleClientDisconnected(clientId)
+        }
+      })
+    }, HEARTBEAT_INTERVAL)
+  }
+
   async stop(): Promise<void> {
     if (!this.isActive) return
+
+    if (this.heartbeatInterval) {
+      clearInterval(this.heartbeatInterval)
+      this.heartbeatInterval = null
+    }
 
     this.clients.forEach((client) => {
       client.socket.terminate()
@@ -349,6 +402,10 @@ export class WSPlatform {
     socket.on('ping', () => {
       console.debug(`Ping received from client ${clientId}`)
       socket.pong()
+    })
+
+    socket.on('pong', () => {
+      this.missedPongs.set(socket, 0)
     })
 
     socket.on('error', (error) => {
