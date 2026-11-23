@@ -8,7 +8,7 @@ import { join } from 'path'
 import { app } from 'electron'
 import { LOGGING_LEVELS } from '@deskthing/types'
 import { Log, LOG_FILTER, ReplyData, ReplyFn, LoggingOptions, LOG_CONTEXTS } from '@shared/types'
-import { access, mkdir, readFile, rename, writeFile } from 'fs/promises'
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'fs/promises'
 import { SettingsStoreClass } from '@shared/stores/settingsStore'
 
 // Logger configuration
@@ -16,6 +16,47 @@ const logFile = join(app.getPath('userData'), 'logs', 'application.log.json')
 const readableLogFile = join(app.getPath('userData'), 'logs', 'readable.log')
 // Ensure log directory exists
 const logDir = join(app.getPath('userData'), 'logs')
+
+// Retention: without these limits the log folder grows forever (one rotated pair per start)
+/** Rotated copies kept per log file */
+const MAX_ROTATED_FILES = 10
+/** Rotated copies older than this are deleted */
+const MAX_ROTATED_AGE_MS = 14 * 24 * 60 * 60 * 1000
+/** readable.log is rotated mid-session once it passes this size */
+const MAX_READABLE_LOG_BYTES = 10 * 1024 * 1024
+/** application.log.json keeps only the newest entries */
+const MAX_JSON_LOG_ENTRIES = 1000
+
+/** Renames a log to `<name>.<ISO timestamp>`, the form pruneRotatedLogs looks for */
+const rotateFile = async (filePath: string): Promise<void> => {
+  if (existsSync(filePath)) {
+    const timestamp = new Date().toISOString().replace(/:/g, '-')
+    await rename(filePath, `${filePath}.${timestamp}`)
+  }
+}
+
+/** Deletes rotated copies of both logs beyond the newest MAX_ROTATED_FILES or older than MAX_ROTATED_AGE_MS */
+const pruneRotatedLogs = async (): Promise<void> => {
+  const files = await readdir(logDir)
+  const now = Date.now()
+
+  for (const base of ['application.log.json', 'readable.log']) {
+    // ISO timestamps sort chronologically, so newest first after reverse()
+    const rotated = files.filter((f) => f.startsWith(`${base}.`)).sort().reverse()
+
+    for (const [index, file] of rotated.entries()) {
+      const path = join(logDir, file)
+      try {
+        const tooMany = index >= MAX_ROTATED_FILES
+        if (tooMany || now - (await stat(path)).mtimeMs > MAX_ROTATED_AGE_MS) {
+          await unlink(path)
+        }
+      } catch (error) {
+        console.warn(`Failed to delete old log ${file}`, error)
+      }
+    }
+  }
+}
 
 class Logger {
   private static instance: Logger
@@ -25,6 +66,9 @@ class Logger {
   private logContext: LOG_CONTEXTS[] = [LOG_CONTEXTS.APP, LOG_CONTEXTS.SERVER, LOG_CONTEXTS.CLIENT]
   private filesSetup = false
   private saveTimeout: NodeJS.Timeout | null = null
+  /** Bytes appended to readable.log since it was last started */
+  private readableLogBytes = 0
+  private rotatingReadableLog: Promise<void> | null = null
 
   private constructor() {
     try {
@@ -61,13 +105,6 @@ class Logger {
   private setupFiles = async (): Promise<void> => {
     await mkdir(logDir, { recursive: true, mode: 0o755 })
 
-    const rotateFile = async (filePath: string): Promise<void> => {
-      if (existsSync(filePath)) {
-        const timestamp = new Date().toISOString().replace(/:/g, '-')
-        await rename(filePath, `${filePath}.${timestamp}`)
-      }
-    }
-
     const initializeFile = async (filePath: string, initialContent: string): Promise<void> => {
       await writeFile(filePath, initialContent, {
         encoding: 'utf-8',
@@ -79,8 +116,10 @@ class Logger {
       await Promise.all([rotateFile(logFile), rotateFile(readableLogFile)])
 
       await Promise.all([initializeFile(logFile, '[]'), initializeFile(readableLogFile, '')])
+      this.readableLogBytes = 0
 
       this.filesSetup = true
+      await pruneRotatedLogs()
     } catch (error) {
       console.error('Failed to set up log files:', {
         error: error as Error,
@@ -109,22 +148,41 @@ class Logger {
     }
 
     try {
-      access(logFile)
       const fileLogs = await readFile(logFile, 'utf8')
       const logs = JSON.parse(fileLogs)
 
-      const combinedLogs = [...this.logs, ...logs]
+      // Oldest first, so getLogs() can take the newest from the end
+      const combinedLogs = [...logs, ...this.logs].slice(-MAX_JSON_LOG_ENTRIES)
 
       await writeFile(logFile, JSON.stringify(combinedLogs, null, 2))
       this.logs = []
     } catch {
       try {
-        await writeFile(logFile, JSON.stringify(this.logs, null, 2))
+        await writeFile(logFile, JSON.stringify(this.logs.slice(-MAX_JSON_LOG_ENTRIES), null, 2))
         this.logs = []
       } catch (error) {
         console.error('Failed to save logs:', error)
       }
     }
+  }
+
+  /** Starts a fresh readable.log mid-session; concurrent callers share one rotation */
+  private rotateReadableLog = (): Promise<void> => {
+    if (!this.rotatingReadableLog) {
+      this.rotatingReadableLog = (async () => {
+        try {
+          await rotateFile(readableLogFile)
+          this.readableLogBytes = 0
+          await writeFile(readableLogFile, '', { flag: 'a' }) // 'a' keeps lines appended meanwhile
+          await pruneRotatedLogs()
+        } catch (error) {
+          console.error('Failed to rotate readable log:', error)
+        } finally {
+          this.rotatingReadableLog = null
+        }
+      })()
+    }
+    return this.rotatingReadableLog
   }
 
   private debouncedSaveLogs = async (): Promise<void> => {
@@ -324,6 +382,10 @@ class Logger {
       this.debouncedSaveLogs()
       try {
         await fs.promises.appendFile(readableLogFile, readableMessage)
+        this.readableLogBytes += Buffer.byteLength(readableMessage)
+        if (this.readableLogBytes > MAX_READABLE_LOG_BYTES) {
+          await this.rotateReadableLog()
+        }
       } catch (appendErr) {
         console.error('Failed to write to readable log file:', appendErr)
       }
