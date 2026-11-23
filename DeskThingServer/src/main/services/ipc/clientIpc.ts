@@ -13,6 +13,7 @@ import { storeProvider } from '@server/stores/storeProvider'
 import { progressBus } from '@server/services/events/progressBus'
 import { getClientWindow } from '@server/windows/windowManager'
 import { handleError } from '@server/utils/errorHandler'
+import { setManifestJS, updateManifest } from '@server/services/client/clientService'
 
 /**
  * The `clientHandler` object is a mapping of client IPC (Inter-Process Communication) data types to handler functions. These handlers are responsible for processing various client-related requests, such as pinging clients, handling URL-based web app downloads, configuring devices, managing client manifests, and more.
@@ -209,7 +210,24 @@ export const clientHandler: {
         }
         break
       case 'set': {
-        break
+        progressBus.start(ProgressChannel.IPC_CLIENT, 'client-manifest', 'Saving Client Manifest')
+        try {
+          // Both staged files have to be written - manifest.js is what the device reads
+          // at runtime, manifest.json is what the server reads back on the next start
+          await clientStore.updateClient(data.payload)
+          await updateManifest(data.payload)
+          await setManifestJS(data.payload)
+
+          progressBus.complete(ProgressChannel.IPC_CLIENT, 'client-manifest', 'Manifest saved!')
+        } catch (error) {
+          progressBus.error(
+            ProgressChannel.IPC_CLIENT,
+            'client-manifest',
+            'Failed to save the client manifest!',
+            handleError(error)
+          )
+        }
+        return
       }
     }
     return
