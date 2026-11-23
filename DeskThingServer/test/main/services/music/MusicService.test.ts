@@ -15,7 +15,9 @@ vi.mock('@server/utils/logger', () => ({
   default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn(), log: vi.fn() }
 }))
 
-vi.mock('@server/services/files/appFileService', () => ({ getAppByName: vi.fn() }))
+vi.mock('@server/services/files/appFileService', () => ({
+  getAppByName: vi.fn().mockResolvedValue({ name: 'audio', running: true })
+}))
 
 import { MusicService } from '@server/services/music/MusicService'
 
@@ -131,5 +133,83 @@ describe('MusicService album art', () => {
 
     expect(broadcastThumbnails()).toContain('/proxy/v1?url=https%3A%2F%2Fi.scdn.co%2Fimage%2Fabc')
     fetchSpy.mockRestore()
+  })
+})
+
+describe('MusicService end-of-song refresh', () => {
+  const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+  /** A player that answers every refresh request by resending the same report */
+  const startWithPlayer = async (
+    report: Partial<SongData>
+  ): Promise<{ refreshRequests: () => number }> => {
+    let handler: (data: unknown) => Promise<void> = async () => {}
+    const song = {
+      version: 2,
+      track_name: 'Track',
+      artist: 'Artist',
+      abilities: [],
+      source: 'local',
+      ...report
+    }
+    const appStore = {
+      initialize: vi.fn().mockResolvedValue(undefined),
+      onAppMessage: vi.fn((request, h) => {
+        if (request === APP_REQUESTS.SONG) handler = h
+      }),
+      sendDataToApp: vi.fn(async () => {
+        setTimeout(() => handler({ app: 'audio', payload: { ...song } }), 0)
+      })
+    }
+    const settingsStore = {
+      initialize: vi.fn().mockResolvedValue(undefined),
+      getSettings: vi
+        .fn()
+        .mockResolvedValue({ music_playbackLocation: 'audio', music_refreshInterval: -1 }),
+      saveSetting: vi.fn(),
+      on: vi.fn()
+    }
+    const platformStore = { on: vi.fn(), broadcastToClients: vi.fn().mockResolvedValue(undefined) }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    new MusicService(settingsStore as any, appStore as any, platformStore as any)
+
+    // The first report also starts the service, which sends one startup refresh; don't count it
+    await handler({ app: 'audio', payload: { ...song } })
+    await wait(50)
+    appStore.sendDataToApp.mockClear()
+
+    return { refreshRequests: () => appStore.sendDataToApp.mock.calls.length }
+  }
+
+  // Seen in the logs: ~32 refreshes per second, 150k log lines per session
+  it('does not loop when a player reports a playing song past its end', async () => {
+    const player = await startWithPlayer({
+      is_playing: true,
+      track_progress: 12000,
+      track_duration: 9500
+    })
+    await wait(1000)
+    expect(player.refreshRequests()).toBeLessThanOrEqual(1)
+  })
+
+  it('does not loop when a player keeps reporting the same position near the end', async () => {
+    const player = await startWithPlayer({
+      is_playing: true,
+      track_progress: 9300,
+      track_duration: 9500
+    })
+    await wait(1500)
+    expect(player.refreshRequests()).toBeLessThanOrEqual(1)
+  })
+
+  it('still refreshes once when a playing song reaches its end', async () => {
+    const player = await startWithPlayer({
+      is_playing: true,
+      track_progress: 9700,
+      track_duration: 10000
+    })
+    await wait(600)
+    expect(player.refreshRequests()).toBe(1)
   })
 })

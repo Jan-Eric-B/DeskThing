@@ -22,6 +22,8 @@ export class SongCache extends EventEmitter<SongCacheEventMap> {
   private currentSong: SongData | null = null
   /** The thumbnail as received, before encodeSongThumbnail rewrote it */
   private currentThumbnailSource: string | null | undefined = undefined
+  /** The report whose end was last emitted; survives clear() so a repeat of it is ignored */
+  private endedReportKey: string | null = null
   private songEndTimeout: NodeJS.Timeout | null = null
   private progressInterval: NodeJS.Timeout | null = null
 
@@ -219,6 +221,22 @@ export class SongCache extends EventEmitter<SongCacheEventMap> {
     // Set interval for progress updates and timeout for song end if we have duration and progress
     if (song.track_duration && song.track_progress && song.is_playing) {
       const remainingTime = song.track_duration - song.track_progress
+      const reportKey = this.getReportKey(song)
+
+      // SONG_ENDED makes the app resend its report. A report that is already at the end, or
+      // the same report that just ended (player stuck at the end), would end again at once
+      // and loop (~30 refreshes/s). The next real change still arrives via the refresh interval.
+      if (remainingTime <= 0 || reportKey === this.endedReportKey) return
+
+      const endSong = (reason: string): void => {
+        Logger.debug(`Song ended based on duration (${reason})`, {
+          source: 'SongCache',
+          function: 'setNewSong'
+        })
+        this.endedReportKey = reportKey
+        this.emit(SongCacheEvents.SONG_ENDED)
+        this.clear()
+      }
 
       // Update progress every second
       this.progressInterval = setInterval(() => {
@@ -229,25 +247,18 @@ export class SongCache extends EventEmitter<SongCacheEventMap> {
         ) {
           this.currentSong.track_progress += 1000
           if (this.currentSong.track_progress >= this.currentSong.track_duration) {
-            Logger.debug('Song ended based on duration', {
-              source: 'SongCache',
-              function: 'setNewSong'
-            })
-            this.emit(SongCacheEvents.SONG_ENDED)
-            this.clear()
+            endSong('progress')
           }
         }
       }, 1000)
 
       // Set a backup timeout for song end
-      this.songEndTimeout = setTimeout(() => {
-        Logger.debug('Song ended based on duration (backup timeout)', {
-          source: 'SongCache',
-          function: 'setNewSong'
-        })
-        this.emit(SongCacheEvents.SONG_ENDED)
-        this.clear()
-      }, remainingTime)
+      this.songEndTimeout = setTimeout(() => endSong('backup timeout'), remainingTime)
     }
+  }
+
+  /** Identifies a player's report of a song position, to recognize the same report coming back */
+  private getReportKey(song: SongData): string {
+    return [song.track_name, song.artist, song.track_duration, song.track_progress].join('|')
   }
 }

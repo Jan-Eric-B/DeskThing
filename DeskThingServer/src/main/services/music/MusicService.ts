@@ -287,7 +287,7 @@ export class MusicService implements MusicStoreClass {
         payload: currentSong
       })
 
-      Logger.log(LOGGING_LEVELS.LOG, `Song data sent to clients`)
+      Logger.log(LOGGING_LEVELS.DEBUG, `Song data sent to clients`)
     } catch (error) {
       Logger.log(LOGGING_LEVELS.ERROR, `Failed to process song data: ${error}`)
     }
@@ -430,7 +430,7 @@ export class MusicService implements MusicStoreClass {
     }
 
     const currentApp = await this.getPlaybackSource()
-    Logger.log(LOGGING_LEVELS.LOG, `Attempting to refresh music data`)
+    Logger.log(LOGGING_LEVELS.DEBUG, `Attempting to refresh music data`)
 
     if (!currentApp) {
       Logger.log(LOGGING_LEVELS.LOG, `No playback source available`)
@@ -443,7 +443,7 @@ export class MusicService implements MusicStoreClass {
         request: AUDIO_REQUESTS.REFRESH,
         app: 'music'
       })
-      Logger.log(LOGGING_LEVELS.LOG, `Refreshed music data from ${currentApp}`)
+      Logger.log(LOGGING_LEVELS.DEBUG, `Refreshed music data from ${currentApp}`)
     } catch (error) {
       Logger.log(LOGGING_LEVELS.ERROR, `Music refresh failed: ${error}`)
     }
