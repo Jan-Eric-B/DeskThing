@@ -46,6 +46,11 @@ class ProgressEventBus extends EventEmitter {
     message: string,
     subOperations: Array<{ channel: ProgressChannel; weight: number }> = []
   ): void {
+    // Drop any previous context for this channel that never reached 100% (an errored or
+    // abandoned operation). Without this they pile up in the hierarchy forever and every
+    // later sub-channel event gets re-emitted and re-logged once per stale parent.
+    this.pruneStaleOperations(channel)
+
     const operationContext: ProgressOperation = {
       channel,
       operation,
@@ -89,6 +94,25 @@ class ProgressEventBus extends EventEmitter {
       metadata: {
         subOperations: subOperations.map((s) => s.channel),
         totalWeight
+      }
+    })
+  }
+
+  /**
+   * Removes every registration of a channel's previous operation context from the
+   * hierarchy. Called when the same channel starts a new operation - the old one is
+   * superseded whether or not it ever completed.
+   */
+  private pruneStaleOperations(channel: ProgressChannel): void {
+    this.operationHierarchy.forEach((operations, subChannel) => {
+      operations.forEach((operation) => {
+        if (operation.channel === channel) {
+          operations.delete(operation)
+        }
+      })
+
+      if (operations.size === 0) {
+        this.operationHierarchy.delete(subChannel)
       }
     })
   }
