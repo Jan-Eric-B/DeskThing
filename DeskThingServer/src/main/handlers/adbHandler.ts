@@ -33,6 +33,15 @@ const splitArgs = (str: string): string[] => {
 }
 
 /**
+ * Whether an execFile error means the executable itself could not be found,
+ * as opposed to ADB running and reporting a failure.
+ */
+const isExecutableMissing = (error: Error): boolean => {
+  const code = (error as NodeJS.ErrnoException).code
+  return code === 'ENOENT' || code === 'EACCES'
+}
+
+/**
  * Executes an ADB command and returns the output.
  * @param command - The ADB command to execute.
  * @param replyFn - An optional callback function to handle logging.
@@ -46,12 +55,23 @@ export const handleAdbCommands = async (command: string): Promise<string> => {
   Logger.info(useGlobalADB ? 'Using Global ADB' : 'Using Local ADB')
   update(`Executing ${command} using ${useGlobalADB ? 'Global ADB' : 'Local ADB'}`, 10)
   return new Promise((resolve, reject) => {
-    execFile(
-      useGlobalADB ? 'adb' : adbPath,
-      splitArgs(command),
-      { cwd: execPath },
-      (error, stdout, stderr) => {
+    const run = (executable: string, isFallback: boolean): void => {
+      execFile(executable, splitArgs(command), { cwd: execPath }, (error, stdout, stderr) => {
         if (error) {
+          // "Use Global ADB" is on but nothing named adb resolves - rather than failing
+          // with a cryptic ENOENT and reporting zero devices, use the bundled copy
+          if (!isFallback && executable !== adbPath && isExecutableMissing(error)) {
+            Logger.warn(
+              `Global ADB was requested but could not be found. Falling back to the bundled ADB at ${adbPath}`,
+              {
+                function: 'adbHandler',
+                source: 'adbHandler'
+              }
+            )
+            run(adbPath, true)
+            return
+          }
+
           progressBus.error(ProgressChannel.ADB, 'Error Encountered!', error.message)
           Logger.error(
             `ADB Error: STDERR: ${stderr}  STDOUT: ${stdout}, COMMAND: ${command}, PATH: ${adbPath}`,
@@ -66,7 +86,9 @@ export const handleAdbCommands = async (command: string): Promise<string> => {
           progressBus.complete(ProgressChannel.ADB, 'ADB Success!')
           resolve(stdout)
         }
-      }
-    )
+      })
+    }
+
+    run(useGlobalADB ? 'adb' : adbPath, false)
   })
 }

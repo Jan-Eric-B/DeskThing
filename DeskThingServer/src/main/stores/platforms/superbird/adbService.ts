@@ -1,6 +1,6 @@
 import { handleAdbCommands } from '../../../handlers/adbHandler'
 import logger from '@server/utils/logger'
-import { ClientConnectionMethod } from '@deskthing/types'
+import { ClientConnectionMethod, ClientPlatformIDs } from '@deskthing/types'
 import { join } from 'path'
 import { app } from 'electron'
 import * as fs from 'fs'
@@ -12,7 +12,7 @@ import {
 } from '@server/services/client/clientService'
 import { progressBus } from '@server/services/events/progressBus'
 import { ProgressChannel, SCRIPT_IDs, ScriptConfig } from '@shared/types'
-import { ADBServiceClass } from '@shared/stores/adbServiceClass'
+import { ADBDeviceState, ADBServiceClass } from '@shared/stores/adbServiceClass'
 import { restartScript } from '@server/services/adb/restartScript'
 import { handleError } from '@server/utils/errorHandler'
 import { proxyScript } from '@server/services/adb/proxyScript'
@@ -142,37 +142,65 @@ export class ADBService implements ADBServiceClass {
     }
   }
 
-  public async getDevices(): Promise<string[]> {
+  public async getDeviceStates(): Promise<ADBDeviceState[]> {
     try {
       const response = await this.sendCommand('devices -l')
-      const lines = response
+
+      const devices = response
         .split('\n')
-        .filter(
-          (line) => line && !line.startsWith('List of devices attached') && line.trim() !== ''
-        )
+        .map((line) => line.trim())
+        .reduce((acc, line) => {
+          // `<serial> <state> [key:value ...]` - anything else (daemon notices, headers) is skipped
+          const match = line.match(
+            /^(\S+)\s+(device|offline|unauthorized|authorizing|connecting|recovery|sideload|bootloader|rescue|host)\b/
+          )
+          if (!match) return acc
 
-      const adbDevices: string[] = lines.reduce((acc, line) => {
-        if (line.includes('device')) {
-          const deviceId = line.replace('device', '').trim()
+          return [...acc, { id: match[1], state: match[2] }]
+        }, [] as ADBDeviceState[])
 
-          const adbId = deviceId.split(' ')[0]
-
-          return [...acc, adbId]
-        } else {
-          return acc
-        }
-      }, [] as string[])
-
-      const filteredDevices = adbDevices.filter((deviceId) => !this.blacklist.includes(deviceId))
-
-      return filteredDevices
+      return devices.filter((device) => !this.blacklist.includes(device.id))
     } catch (error) {
       logger.error('Failed to get ADB devices', {
         error: error as Error,
-        function: 'getDevices',
+        function: 'getDeviceStates',
         source: 'ADBService'
       })
       return []
+    }
+  }
+
+  public async getDevices(): Promise<string[]> {
+    const devices = await this.getDeviceStates()
+
+    // Devices in any other state are attached but unusable - make that visible instead of
+    // silently dropping them like it looks as if nothing is plugged in at all
+    const unusable = devices.filter((device) => device.state !== 'device')
+    if (unusable.length > 0) {
+      logger.warn(
+        `Ignoring ${unusable.length} unusable device(s): ${unusable
+          .map((device) => `${device.id} (${device.state})`)
+          .join(', ')}`,
+        {
+          function: 'getDevices',
+          source: 'ADBService'
+        }
+      )
+    }
+
+    return devices.filter((device) => device.state === 'device').map((device) => device.id)
+  }
+
+  public async reconnectOffline(): Promise<string> {
+    return this.sendCommand('reconnect offline')
+  }
+
+  public async isDeviceReachable(deviceId: string): Promise<boolean> {
+    try {
+      const response = await this.sendCommand('shell echo deskthing-probe', deviceId)
+      return response.includes('deskthing-probe')
+    } catch {
+      return false
     }
   }
 
@@ -272,7 +300,7 @@ export class ADBService implements ADBServiceClass {
         throw new Error('Client not found and was not able to be downloaded automatically')
       }
 
-      this.configureDevice(deviceId, port, forcePush, attempts + 1)
+      return await this.configureDevice(deviceId, port, forcePush, attempts + 1)
     }
 
     // Successfully downloaded the latest client, can move on
@@ -292,34 +320,47 @@ export class ADBService implements ADBServiceClass {
       const userDataPath = app.getPath('userData')
       const extractDir = join(userDataPath, 'webapp')
 
+      // Keep however the staged client is configured to reach the server (e.g. RNDIS on
+      // 192.168.7.1) and only fall back to localhost when nothing has been set yet.
+      // Only the connectionId is device-specific and has to be stamped in per push.
+      const pushContext = {
+        method: clientManifest.context?.method ?? ClientConnectionMethod.ADB,
+        name: clientManifest.context?.name || 'Car Thing',
+        id: clientManifest.context?.id ?? ClientPlatformIDs.CarThing,
+        ip: clientManifest.context?.ip || 'localhost',
+        port: clientManifest.context?.port || this.connectionPort
+      }
+
+      logger.debug(
+        `Pushing client to ${deviceId} pointed at ${pushContext.ip}:${pushContext.port}`,
+        {
+          function: 'configureDevice',
+          source: 'ADBService'
+        }
+      )
+
       // Modify the manifest
       await setManifestJS({
         connectionId: deviceId,
-        context: {
-          method: ClientConnectionMethod.ADB,
-          name: 'Car Thing',
-          id: 4,
-          ip: 'localhost',
-          port: this.connectionPort
-        }
+        context: pushContext
       })
 
       await updateManifest({
         connectionId: deviceId,
-        context: {
-          method: ClientConnectionMethod.ADB,
-          name: 'Car Thing',
-          id: 4,
-          ip: 'localhost',
-          port: this.connectionPort
-        }
+        context: pushContext
       })
 
       progressBus.update(ProgressChannel.CONFIGURE_DEVICE, 'Pushing webapp', 50)
       await this.pushWebApp(deviceId, extractDir)
 
-      // revert the manifest changes
+      // revert the manifest changes - both files, so manifest.json isn't left holding
+      // the device's connectionId
       await setManifestJS({
+        connectionId: clientManifest.connectionId,
+        context: clientManifest.context
+      })
+
+      await updateManifest({
         connectionId: clientManifest.connectionId,
         context: clientManifest.context
       })
@@ -412,23 +453,44 @@ export class ADBService implements ADBServiceClass {
    * @throws {Error} If the command to read brightness fails
    */
   public async getDeviceBrightness(deviceId: string): Promise<number> {
-    const response = await this.sendCommand(
-      'shell cat /sys/devices/platform/backlight/backlight/aml-bl/brightness',
-      deviceId
-    )
-    const transformedValue = parseInt(response)
-    return Math.round((245 - transformedValue) * (100 / 245))
+    try {
+      const response = await this.sendCommand(
+        'shell cat /sys/devices/platform/backlight/backlight/aml-bl/brightness',
+        deviceId
+      )
+      const transformedValue = parseInt(response)
+      if (Number.isNaN(transformedValue)) return -1
+      return Math.round((245 - transformedValue) * (100 / 245))
+    } catch (error) {
+      // Non-fatal - a device without a readable backlight must still be able to register
+      logger.warn('(nonfatal) Failed to get device brightness', {
+        error: error as Error,
+        function: 'getDeviceBrightness',
+        source: 'ADBService'
+      })
+      return -1
+    }
   }
 
   public async getSupervisorStatus(deviceId: string): Promise<Record<string, string>> {
-    const response = await this.sendCommand('shell supervisorctl status', deviceId)
     const supervisorData: Record<string, string> = {}
-    response.split('\n').forEach((line) => {
-      const [name, status] = line.trim().split(/\s+/)
-      if (name && status) {
-        supervisorData[name] = status
-      }
-    })
+    try {
+      const response = await this.sendCommand('shell supervisorctl status', deviceId)
+      response.split('\n').forEach((line) => {
+        const [name, status] = line.trim().split(/\s+/)
+        if (name && status) {
+          supervisorData[name] = status
+        }
+      })
+    } catch (error) {
+      // Non-fatal - a device without supervisor must still be able to register
+      logger.warn('(nonfatal) Failed to get supervisor status', {
+        error: error as Error,
+        function: 'getSupervisorStatus',
+        source: 'ADBService'
+      })
+      return supervisorData
+    }
     logger.debug(`Supervisor status: ${JSON.stringify(supervisorData)}`, {
       domain: 'adbService',
       function: 'getSupervisorStatus'

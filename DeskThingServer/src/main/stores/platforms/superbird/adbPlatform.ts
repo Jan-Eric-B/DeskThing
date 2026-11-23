@@ -16,6 +16,8 @@ import {
 } from '@shared/interfaces/platformInterface'
 import EventEmitter from 'node:events'
 import { ADBService } from './adbService'
+import { ADBDeviceState } from '@shared/stores/adbServiceClass'
+import { getClientManifest } from '@server/services/client/clientService'
 import { storeProvider } from '@server/stores/storeProvider'
 import logger from '@server/utils/logger'
 import { PlatformIPC } from '@shared/types/ipc/ipcPlatform'
@@ -35,6 +37,8 @@ export class ADBPlatform extends EventEmitter<PlatformEvents> implements Platfor
   private initialized: boolean = false
   private intervalId: NodeJS.Timeout | null = null
   private adbPort: number = 8891
+  private lastRecoveryAttempt: number = 0
+  private autoConfiguring: Set<string> = new Set()
 
   public readonly id: PlatformIDs = PlatformIDs.ADB
   public readonly name: string = 'ADB'
@@ -342,22 +346,72 @@ export class ADBPlatform extends EventEmitter<PlatformEvents> implements Platfor
     }
 
     this.intervalId = setInterval(async () => {
-      const devices = await this.adbService.getDevices()
+      const deviceStates = await this.adbService.getDeviceStates()
+      const devices = deviceStates
+        .filter((device) => device.state === 'device')
+        .map((device) => device.id)
+
       logger.debug(`Autodetected Devices: ${devices}`, {
         domain: 'adbPlatform',
         function: 'restartInterval'
       })
 
-      // Checking if there are any new devices
+      // A device that is attached but wedged (offline / unauthorized) is worth a recovery
+      // attempt - it is invisible to the list above and would otherwise look unplugged
+      const unusable = deviceStates.filter((device) => device.state !== 'device')
+      if (unusable.length > 0) {
+        await this.recoverUnusableDevices(unusable)
+      }
 
-      if (devices.length > this.clients.length) {
-        logger.debug(`New devices detected: ${devices.length - this.clients.length}`, {
+      // Refresh whenever the set of devices changed in *either* direction - a device that
+      // dropped and came back keeps the count identical but still needs its tunnel back
+      const knownIds = this.clients
+        .map((client) => client.identifiers[this.id]?.id)
+        .filter((id): id is string => !!id)
+
+      const hasChanged =
+        devices.length !== knownIds.length ||
+        devices.some((device) => !knownIds.includes(device)) ||
+        knownIds.some((known) => !devices.includes(known))
+
+      if (hasChanged) {
+        logger.debug(`Device list changed. Known: [${knownIds}] Detected: [${devices}]`, {
           domain: 'adbPlatform',
           function: 'restartInterval'
         })
         await this.refreshDevices()
       }
     }, 30000)
+  }
+
+  /**
+   * Best-effort recovery for devices ADB can see but not talk to. Rate limited because
+   * a truly wedged adbd only comes back with a physical power cycle and we do not want
+   * to spam the daemon every 30 seconds.
+   */
+  private async recoverUnusableDevices(devices: ADBDeviceState[]): Promise<void> {
+    const now = Date.now()
+    if (now - this.lastRecoveryAttempt < 60000) return
+    this.lastRecoveryAttempt = now
+
+    logger.warn(
+      `Attempting to recover unusable device(s): ${devices
+        .map((device) => `${device.id} (${device.state})`)
+        .join(', ')}. If this persists the device needs a power cycle.`,
+      {
+        domain: 'adbPlatform',
+        function: 'recoverUnusableDevices'
+      }
+    )
+
+    try {
+      await this.adbService.reconnectOffline()
+    } catch (error) {
+      logger.warn(`Failed to reconnect offline devices: ${handleError(error)}`, {
+        domain: 'adbPlatform',
+        function: 'recoverUnusableDevices'
+      })
+    }
   }
 
   private async refreshDevices(): Promise<void> {
@@ -391,18 +445,23 @@ export class ADBPlatform extends EventEmitter<PlatformEvents> implements Platfor
         }
       })
 
-      // Get the list of new ADB IDs
-      const newAdbIDs = adbDevices.filter((adb) => {
-        return !this.clients.find((client) => client.identifiers[this.id]?.id === adb)
-      })
-
-      // Open the ports one at a time
-      for (const adbId of newAdbIDs) {
+      // Open the ports one at a time. This runs for every device and not just the ones
+      // that are new to us - `adb reverse` is idempotent and a device that dropped and
+      // came back has lost its tunnel while still being a known client
+      for (const adbId of adbDevices) {
         logger.debug(`Opening port for ${adbId}`)
-        await this.adbService.openPort(adbId, this.adbPort)
+        try {
+          await this.adbService.openPort(adbId, this.adbPort)
+        } catch (error) {
+          // One device failing its tunnel must not abort the refresh of the others
+          logger.warn(`Failed to open port for ${adbId}: ${handleError(error)}`, {
+            function: 'refreshDevices',
+            source: 'adbPlatform'
+          })
+        }
       }
 
-      const progressMultiplier = 1 / adbDevices.length
+      const progressMultiplier = 1 / (adbDevices.length || 1)
 
       for (const adbDevice of adbDevices) {
         await this.refreshClient(adbDevice, false, false, progressMultiplier)
@@ -446,6 +505,30 @@ export class ADBPlatform extends EventEmitter<PlatformEvents> implements Platfor
     try {
       update('Getting device version', 25)
       const deviceVersion = await this.adbService.getDeviceVersion(adbId)
+
+      if (deviceVersion === '0.0.0') {
+        // '0.0.0' is returned both when the file is genuinely missing and when the command
+        // could not run at all, so probe before blaming the device's OS image
+        const reachable = await this.adbService.isDeviceReachable(adbId)
+
+        if (reachable) {
+          logger.warn(
+            `Device ${adbId} answers ADB but has no readable /etc/superbird/version. It is half-booted (wrong USB identity, no client running) - a power cycle of the device is required.`,
+            {
+              function: 'refreshClient',
+              source: 'adbPlatform'
+            }
+          )
+        } else {
+          logger.warn(
+            `Device ${adbId} was listed by ADB but stopped responding mid-refresh. The device has most likely dropped off the USB bus - check the Windows Kernel-PnP log for a surprise removal. No amount of retrying will bring it back; it needs power cycling.`,
+            {
+              function: 'refreshClient',
+              source: 'adbPlatform'
+            }
+          )
+        }
+      }
       update('Getting device usid', 35)
       const usid = await this.adbService.getDeviceUSID(adbId)
       update('Getting device macBt', 45)
@@ -518,7 +601,7 @@ export class ADBPlatform extends EventEmitter<PlatformEvents> implements Platfor
         return updates
       } else {
         // first remove the client if it exists (i.e. if it is a forced refresh)
-        this.clients = this.clients.filter((client) => client.identifiers[this.id]?.id === adbId)
+        this.clients = this.clients.filter((client) => client.identifiers[this.id]?.id !== adbId)
         const newClient: Client = {
           clientId: adbId,
           connectionState: ConnectionState.Established, // not actually connected
@@ -567,6 +650,12 @@ export class ADBPlatform extends EventEmitter<PlatformEvents> implements Platfor
           this.emit(PlatformEvent.CLIENT_CONNECTED, newClient)
         }
         update(`Finished updating ${adbId}`, 100)
+        this.maybeAutoConfigure(adbId, newClient.manifest).catch((error) =>
+          logger.warn(`Auto-config failed for ${adbId}: ${handleError(error)}`, {
+            function: 'refreshClient',
+            source: 'adbPlatform'
+          })
+        )
         return newClient
       }
     } catch (error) {
@@ -580,6 +669,43 @@ export class ADBPlatform extends EventEmitter<PlatformEvents> implements Platfor
   }
   private pushStagedClient(clientId: string, port: number): Promise<void> {
     return this.adbService.configureDevice(clientId, port, true)
+  }
+
+  /**
+   * Backs the `adb_autoConfig` setting. When enabled, a device that registers with a
+   * client version other than the staged one is brought up to date automatically.
+   * Disabled by default - with it off this is a no-op.
+   */
+  private async maybeAutoConfigure(adbId: string, deviceManifest?: ClientManifest): Promise<void> {
+    if (this.autoConfiguring.has(adbId)) return
+
+    const settingStore = await storeProvider.getStore('settingsStore')
+    const autoConfig = await settingStore.getSetting('adb_autoConfig')
+    if (!autoConfig) return
+
+    const stagedManifest = await getClientManifest()
+    if (!stagedManifest) return
+
+    if (deviceManifest?.version === stagedManifest.version) return
+
+    this.autoConfiguring.add(adbId)
+    try {
+      logger.info(
+        `Auto-config: updating ${adbId} from client ${deviceManifest?.version ?? 'unknown'} to ${stagedManifest.version}`,
+        {
+          function: 'maybeAutoConfigure',
+          source: 'adbPlatform'
+        }
+      )
+      await this.adbService.configureDevice(adbId, this.adbPort)
+    } catch (error) {
+      logger.warn(`Auto-config for ${adbId} failed: ${handleError(error)}`, {
+        function: 'maybeAutoConfigure',
+        source: 'adbPlatform'
+      })
+    } finally {
+      this.autoConfiguring.delete(adbId)
+    }
   }
 
   async stop(): Promise<void> {

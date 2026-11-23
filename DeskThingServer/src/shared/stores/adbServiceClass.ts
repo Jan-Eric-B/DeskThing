@@ -11,6 +11,16 @@
 import { ClientManifest } from '@deskthing/types'
 import { SCRIPT_IDs, ScriptConfig } from '@shared/types'
 
+/**
+ * A device as reported by `adb devices -l` along with the transport state it is in.
+ * Anything other than `device` means ADB can see the device but cannot talk to it.
+ */
+export type ADBDeviceState = {
+  id: string
+  /** `device`, `offline`, `unauthorized`, `authorizing`, `connecting`, `recovery`, ... */
+  state: string
+}
+
 export interface ADBServiceClass {
   /**
    * Sends an ADB command to a specified device.
@@ -29,10 +39,34 @@ export interface ADBServiceClass {
   runScript(scriptId: SCRIPT_IDs, config: ScriptConfig): Promise<string>
 
   /**
-   * Retrieves a list of connected ADB devices via the ADB devices command
+   * Retrieves a list of usable ADB devices via the ADB devices command.
+   * Devices that are attached but not in the `device` state (offline, unauthorized, ...)
+   * are excluded - use {@link getDeviceStates} to see those.
    * @returns A promise resolving to an array of device identifiers
    */
   getDevices(): Promise<string[]>
+
+  /**
+   * Retrieves every attached ADB device along with its transport state.
+   * @returns A promise resolving to an array of devices and their states
+   */
+  getDeviceStates(): Promise<ADBDeviceState[]>
+
+  /**
+   * Asks the ADB server to re-establish the transport of any device stuck in the
+   * `offline` state. This is a best-effort recovery - a wedged device may still
+   * require a physical power cycle.
+   * @returns A promise resolving to the raw output of the command
+   */
+  reconnectOffline(): Promise<string>
+
+  /**
+   * Probes whether a device still answers ADB shell commands right now.
+   * Used to tell "the device is up but its OS image is wrong" apart from
+   * "the device stopped responding entirely".
+   * @param deviceId The identifier of the target device
+   */
+  isDeviceReachable(deviceId: string): Promise<boolean>
 
   /**
    * Opens a specific port on a device.
